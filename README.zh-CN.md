@@ -1,52 +1,58 @@
-# serial-mcp
+# Wlkata-MCP
 
-Wlkata 机械臂 MCP 服务器。通过串口控制 Mirobot / E4 / MT4 / Haro380，为 Cursor 等 AI 客户端提供 MCP 工具接口。
+Wlkata 机械臂 MCP 服务器。基于 **wlkatapython 1.0.0**，控制 Mirobot / E4 / MT4 / Harobot / MiroMax，并向支持 MCP 的客户端提供工具接口。
 
 [English README](./README.md)
 
 ## 功能概览
 
-- 自动扫描串口并识别机械臂型号
-- 连接状态查询（型号、端口、运行状态、是否可执行下一条指令）
-- 指令串行化：上一条指令未完成前，拒绝新的运动/控制指令
-- 运动类指令阻塞，直到机械臂回到 `Idle`
-- 支持回零、Homing、笛卡尔/关节运动、夹爪、吸盘、G 代码等
+- UART / RS485 串口控制；MiroMax 额外支持 WiFi / BLE
+- 使用 SDK 的 USB 过滤扫描设备，扫不到时回退到全部串口
+- 根据 `$V` / 状态行自动识别机型
+- 连接状态查询（型号、链路、端口、运行状态、当前位姿、是否可执行下一条指令）
+- 指令串行化：上一条未完成前拒绝新的运动/控制指令
+- 运动指令阻塞到 `Idle`；离线文件单次执行会等到离开 `Idle` 再回到 `Idle`
+- 支持回零、Homing、笛卡尔/关节运动、速度、夹爪、吸盘、G 代码、离线程序
+- 一次任务过程中保持连接，会话结束再关闭
+- `Alarm` 时先 Homing；笛卡尔/关节运动可只传需要改的轴
+- 工具统一返回 `{ok, message, data}`；提供 Prompt 与 Resources
 
 ## 支持的设备
 
-| 型号 | 驱动类 | 说明 |
-|------|--------|------|
-| Mirobot | `Mirobot_UART` | 六轴桌面机械臂 |
-| E4 / MT4 | `E4_UART` | E4 系列 |
-| Haro380 | `Harobot_UART` | Haro380 系列 |
+| 型号 | SDK 类 | 通信方式 |
+|------|--------|----------|
+| Mirobot | `Mirobot` | UART / RS485 |
+| E4 | `E4` | UART / RS485 |
+| MT4 | `MT4` | UART / RS485 |
+| Harobot | `Harobot` | UART / RS485 |
+| MiroMax | `MiroMax` | UART / RS485 / WiFi / BLE |
 
-默认串口参数：**115200 8N1**
+默认参数：UART **115200**，RS485 **38400** 且需要总线地址，WiFi TCP **7676**。
 
 ## 环境要求
 
 - Python >= 3.12
-- Windows / Linux / macOS
-- 机械臂已通过 USB 连接，并被系统识别为串口（如 `COM8`、`/dev/ttyUSB0`）
+- PyPI 上的 [wlkatapython 1.0.0](https://pypi.org/project/wlkatapython/)
+- 机械臂可通过 USB 串口、RS485，或 MiroMax 的 WiFi / BLE 访问
 
 ## 安装
 
-推荐使用 [uv](https://github.com/astral-sh/uv)：
-
 ```bash
-git clone <your-repo-url>
-cd serial-mcp
+cd Wlkata-MCP
 uv sync
 ```
 
-或使用 pip：
+若使用 pip：
 
 ```bash
 pip install -e .
 ```
 
-## Cursor MCP 配置
+蓝牙：`uv sync --extra ble` 或 `pip install ".[ble]"`。
 
-在项目或全局 MCP 配置中加入（路径请按实际情况修改）：
+## MCP 配置
+
+把下面的 JSON 复制到 MCP 客户端配置中。将 `<项目路径>` 换成实际目录，例如 `D:/path/to/Wlkata-MCP`。
 
 ```json
 {
@@ -56,7 +62,7 @@ pip install -e .
       "args": [
         "run",
         "--directory",
-        "D:/WLKATA/serial-mcp",
+        "<项目路径>",
         "main.py"
       ]
     }
@@ -64,20 +70,29 @@ pip install -e .
 }
 ```
 
-若直接使用虚拟环境：
+如果不用 `uv`，也可以先安装依赖，再直接启动：
+
+```bash
+pip install -e .
+python main.py
+```
+
+对应配置：
 
 ```json
 {
   "mcpServers": {
     "wlkata": {
-      "command": "D:/WLKATA/serial-mcp/.venv/Scripts/python.exe",
-      "args": ["D:/WLKATA/serial-mcp/main.py"]
+      "command": "python",
+      "args": [
+        "<项目路径>/main.py"
+      ]
     }
   }
 }
 ```
 
-保存配置后重启 Cursor，使 MCP 服务重新加载。
+保存配置后，重新加载 MCP 服务器。
 
 ## 手动运行
 
@@ -85,43 +100,41 @@ pip install -e .
 uv run main.py
 ```
 
-服务通过 **stdio** 与 MCP 客户端通信，日志输出到 **stderr**，请勿向 stdout 打印内容。
+服务通过 **stdio** 通信，日志输出到 **stderr**。
 
 ## 推荐操作流程
 
-通过 AI 或脚本控制机械臂时，请严格按以下顺序操作：
-
 ```
-1. robot_connection_tool        # 查看连接与就绪状态
-2. robot_name_tool（如未连接）   # 扫描或指定端口连接
-3. robot_connection_tool        # 确认 ready=true
-4. 发送一条运动/控制指令         # 等待返回 "✅ OK"
-5. robot_connection_tool        # 再次确认 ready=true
-6. 下一条指令…
-7. robot_serial_close_tool      # 任务结束，释放串口
+1. robot_connection_tool
+2. robot_scan_tool / robot_name_tool
+3. robot_connection_tool          # 确认 data.ready=true
+   # 若 data.robot_state=Alarm，先调用 robot_homing_tool
+4. 发送一条运动/控制指令           # 等待 ok=true
+5. robot_connection_tool
+6. 下一条指令…                     # 过程中保持连接
+7. robot_close_tool               # 整个会话结束后再关闭
 ```
 
 ### `robot_connection_tool` 返回字段
 
+工具统一返回 `{ok, message, data}`。下面这些字段在 `data` 中：
+
 | 字段 | 含义 |
 |------|------|
-| `connected` | 是否已建立串口连接 |
-| `model` | 机械臂型号 |
-| `port` | 串口号 |
-| `robot_state` | 运行状态，如 `Idle`、`Run` |
-| `busy` | 是否有指令正在执行 |
-| `current_command` | 当前执行的指令名 |
-| `ready` | **是否可发送下一条指令**（已连接 + `Idle` + 非 busy） |
-| `message` | 可读说明 |
+| `data.connected` | 链路是否建立 |
+| `data.model` | 机械臂型号 |
+| `data.link` | `uart` / `rs485` / `wifi` / `ble` |
+| `data.port` | 串口、主机或 BLE 名称 |
+| `data.address` | RS485 / 总线地址（UART 为 `-1`） |
+| `data.robot_state` | 如 `Idle`、`Run`、`Alarm` |
+| `data.busy` | 是否有指令正在执行 |
+| `data.ready` | 是否可发送下一条指令 |
+| `data.pose` | 当前笛卡尔坐标和关节角 |
+| `data.message` | 可读说明 |
 
-**只有 `ready=true` 时，才应发送新的运动/控制指令。**
-
-### 指令串行规则
-
-- 运动/控制类工具在执行期间会占用命令锁
-- 上一条未完成时，新指令返回：`Robot busy executing '...'`
-- 急停可使用 `robot_stop_tool`，无需等待 `ready=true`
-- 指令执行期间，部分查询工具会被拒绝，请用 `robot_connection_tool` 轮询
+**只有 `data.ready=true` 时，才应发送运动/控制指令。**  
+若 `data.robot_state=Alarm`，应调用 `robot_homing_tool`，不必等待变成 Idle。  
+一次任务过程中保持连接，整个会话结束再关闭。
 
 ## 工具列表
 
@@ -129,158 +142,161 @@ uv run main.py
 
 | 工具 | 说明 |
 |------|------|
-| `robot_connection_tool` | **首选**：查询连接、型号、状态、是否就绪 |
-| `robot_name_tool` | 扫描串口并连接；支持 `port`、`model`、`force_rescan` |
-| `robot_serial_close_tool` | 关闭串口，释放连接 |
+| `robot_connection_tool` | 查询连接、型号、状态、是否就绪 |
+| `robot_scan_tool` | 扫描 UART / RS485；可选 WiFi / BLE |
+| `robot_name_tool` | 扫描并连接；支持 `port`、`model`、`link`、`address`、`force_rescan` |
+| `robot_close_tool` | 会话结束后关闭连接（UART / RS485 / WiFi / BLE） |
+| `robot_serial_close_tool` | `robot_close_tool` 的兼容别名 |
 
-**`robot_name_tool` 参数：**
+**UART 示例：**
 
 ```json
 {
-  "force_rescan": false,
   "port": "COM8",
-  "model": "Mirobot"
+  "model": "Mirobot",
+  "link": "uart"
 }
 ```
 
-- `port`：指定串口
-- `model`：跳过自动识别，直接按型号连接（`Mirobot` / `E4/MT4` / `Haro380`）
-- `force_rescan`：强制断开并重扫
+**RS485 示例：**
+
+```json
+{
+  "port": "COM4",
+  "model": "Mirobot",
+  "link": "rs485",
+  "address": 1
+}
+```
+
+**WiFi 示例（仅 MiroMax）：**
+
+```json
+{
+  "port": "192.168.4.1",
+  "model": "MiroMax",
+  "link": "wifi"
+}
+```
+
+**BLE 示例（仅 MiroMax，需先安装蓝牙依赖）：**
+
+```json
+{
+  "port": "ExBox-XXXX",
+  "model": "MiroMax",
+  "link": "ble"
+}
+```
 
 ### 运动与控制
 
 | 工具 | 说明 |
 |------|------|
-| `robot_zero_tool` | 回到零位（`G00 X0 Y0 Z0...`） |
-| `robot_homing_tool` | Homing 回零（`o105=8`）；可选 `restart=true` |
-| `robot_writecoordinate_tool` | 笛卡尔坐标运动（x, y, z, a, b, c） |
-| `robot_writeangle_tool` | 关节角度运动（x, y, z, a, b, c） |
-| `robot_writeexpand_tool` | 滑台/扩展轴 |
-| `robot_sendMsg_tool` | 发送原始 G 代码或控制指令 |
-| `robot_runFile_tool` | 执行离线程序文件 |
-| `robot_stop_tool` | 急停/取消当前动作 |
+| `robot_zero_tool` | 回到关节零位 |
+| `robot_homing_tool` | Homing（`mode` 默认 8）；可选 `restart=true` |
+| `robot_writecoordinate_tool` | 笛卡尔运动；可只传要改的轴；可选 `motion` / `position` |
+| `robot_writeangle_tool` | 关节运动；可只传要改的关节；可选 `d` / `position` |
+| `robot_writeexpand_tool` | 滑台 / 第 7 轴 |
+| `robot_speed_tool` | 速度 0–4000；一般用 4000；非精细运动尽量不要低于 1000 |
+| `robot_sendMsg_tool` | 原始 G 代码 |
+| `robot_runFile_tool` | 离线程序；单次执行会等到机械臂重新 Idle；`loop=true` 等到开始运行 |
+| `robot_stop_tool` | 取消当前运动 |
+| `robot_restart_tool` | 重启控制器 |
 
 ### 末端执行器
 
 | 工具 | 参数 | 说明 |
 |------|------|------|
-| `robot_gripper_tool` | `num` | 0=张开，1=闭合 |
-| `robot_pump_tool` | `num` | 0=关闭，1=开启 |
+| `robot_gripper_open_tool` | 可选 `pin` / `speed` | 张开夹爪；按机型映射数值 |
+| `robot_gripper_close_tool` | 可选 `pin` / `speed` | 闭合夹爪；Mirobot 系列=0，MiroMax=2 |
+| `robot_gripper_tool` | `num`，可选 `pin` / `speed` | 原始数值。Mirobot 系列：0=闭合，1=张开，2=半开。MiroMax 电动夹爪：0=断电，1=张开，2=闭合 |
+| `robot_pump_on_tool` | 可选 `pin` | 打开气泵/吸盘 |
+| `robot_pump_off_tool` | 可选 `pin` | 关闭气泵/吸盘 |
+| `robot_pump_tool` | `num`，可选 `pin` | 原始数值。MiroMax 映射到 `pump_suction` |
+| `robot_miromax_pump_gripper_tool` | `num`，可选 `pin` | MiroMax 气动夹爪：0=断电，1=张开，2=闭合 |
+| `robot_miromax_soft_gripper_tool` | `num`，可选 `pin` | MiroMax 软夹爪：0=断电，1=张开，2=闭合 |
+| `robot_miromax_auto_swap_tool` | `num` | MiroMax 自动换头：0=打开，1=闭合 |
+| `robot_pwm_write_tool` | `num`，可选 `pin` | 末端 PWM/模拟量输出。Mirobot 系列 0–1000，MiroMax 0–100 |
 
 ### 查询
 
 | 工具 | 说明 |
 |------|------|
-| `robot_get_State_tool` | 当前状态（Idle / Run） |
+| `robot_get_State_tool` | 运行状态 |
 | `robot_get_Status_tool` | 完整状态字典 |
-| `robot_getAngle_tool` | 指定轴角度（num: 0–5） |
-| `robot_getcoordinate_tool` | 坐标分量（0=X, 1=Y, 2=Z, 3=RX, 4=RY, 5=RZ） |
-| `robot_getpump_tool` | 吸盘状态 |
-| `robot_getmode_tool` | 控制模式 |
-| `robot_version_tool` | 固件版本（Haro380 不支持） |
-| `robot_read_file_tool` | 读取离线程序（`program_id`，默认 `"110"`） |
+| `robot_getAngle_tool` | 轴角度，**从 1 开始**（`1`=第 1 轴） |
+| `robot_getcoordinate_tool` | 坐标分量，**从 1 开始**（`1`=X … `6`=RZ） |
+| `robot_getpump_tool` | 吸盘状态；无专用接口时回读状态字段 |
+| `robot_getmode_tool` | 运动模式；无专用接口时回读状态字段 |
+| `robot_version_tool` | 固件版本（UART） |
+| `robot_read_file_tool` | 读取离线程序 |
 
 ### MCP Prompt
 
 | Prompt | 说明 |
 |--------|------|
-| `robot_workflow_prompt` | 引导 AI 按安全流程操作机械臂 |
+| `robot_workflow_prompt` | 引导 AI 按安全流程操作 |
+
+### MCP Resources
+
+| Resource | 说明 |
+|----------|------|
+| `robot://status` | 当前连接、就绪状态和位姿 |
+| `robot://capabilities` | 支持的机型、链路和末端语义 |
+| `robot://workflow` | 安全操作流程说明 |
 
 ## 返回格式
 
-- 成功：`✅ OK`
-- 失败：`⚠️ error: ...`
+所有工具统一返回结构化结果：
 
-常见错误：
-
-| 错误信息 | 原因 | 处理 |
-|----------|------|------|
-| `Not connected` | 未连接 | 先调用 `robot_name_tool` |
-| `Robot busy executing '...'` | 上一条指令未完成 | 等待或调用 `robot_stop_tool` |
-| `Robot not idle (state: Run)` | 机械臂仍在运动 | 等待 `Idle` 后再发指令 |
-| `Unable to read robot state` | 状态读取失败 | 见下方故障排查 |
-
-## 使用示例
-
-### 回零
-
-```
-robot_connection_tool()
-→ ready=false, connected=false
-
-robot_name_tool({ "port": "COM8", "model": "Mirobot" })
-→ { "Mirobot": "COM8", "connected": true }
-
-robot_connection_tool()
-→ ready=true, robot_state="Idle"
-
-robot_zero_tool()
-→ ✅ OK
+```json
+{"ok": true, "message": "✅ OK", "data": {}}
 ```
 
-### Homing
+```json
+{"ok": false, "error": "Not connected. ..."}
+```
 
-```
-robot_connection_tool()   # 确认 ready=true
-robot_homing_tool({ "restart": false })
-→ ✅ OK
-```
+- 成功：`ok=true`
+- 失败：`ok=false`，原因在 `error`
+- 查询类结果放在 `data`
+
+SDK 异常（超时、状态错误、链路错误、参数错误）会转成上述失败结果。
 
 ## 故障排查
 
-### 1. 扫描到 COM 口但自动识别失败
-
-现象：
-
-```json
-{ "COM8": "unknown error: unknown device: ['[MSG: NVS ...]', 'ok']" }
-```
-
-说明：设备是 Wlkata 控制器，但 `$V` 未返回完整版本行。可强制指定型号：
-
-```json
-{ "port": "COM8", "model": "Mirobot", "force_rescan": true }
-```
-
-### 2. `robot_state` 为 `-1`
-
-`-1` 表示**状态读取失败**，不是机械臂的真实状态。当前版本已改用可靠的 `?` 状态查询；若仍失败：
-
-1. 确认 USB 连接与驱动
-2. 关闭占用 COM 口的其他程序
-3. 重新连接：`robot_name_tool({ "force_rescan": true, "port": "COM8" })`
-4. 再次调用 `robot_connection_tool()`
-
-### 3. 修改代码后未生效
-
-需**重启 Cursor** 或重新加载 MCP 配置，才会加载新的 `main.py`。
-
-### 4. 多指令冲突
-
-不要并行调用多个运动工具。每次等待 `✅ OK`，且 `robot_connection_tool` 显示 `ready=true` 后再发下一条。
+1. **扫不到 UART 口**：SDK UART 过滤为 VID `303A` / PID `1001`。若为空，会回退扫描全部 COM 口，也可直接指定 `port`。
+2. **型号识别错误**：在 `robot_name_tool` 中强制指定 `model`。
+3. **RS485**：设置 `link="rs485"` 和 `address`，默认地址为 `1`。
+4. **修改代码后未生效**：重新加载 MCP 服务器，或重启 MCP 客户端。
+5. **多指令冲突**：等待 `ok=true` 且 `data.ready=true` 后再发下一条。
+6. **上电或重新打开 USB 后出现 Alarm**：调用 `robot_homing_tool`。关闭连接请用 `robot_close_tool`，不要直接杀掉进程断开端口。
+7. **MCP 重复启动**：同一客户端里只保留一份 `wlkata` 配置，避免同时启动多个服务进程。
 
 ## 项目结构
 
 ```
-serial-mcp/
-├── main.py           # MCP 服务入口与全部工具定义
-├── pyproject.toml    # 项目依赖
-├── uv.lock           # 依赖锁定
-├── README.md         # 英文文档
-└── README.zh-CN.md   # 中文文档
+Wlkata-MCP/
+├── main.py
+├── pyproject.toml
+├── uv.lock
+├── README.md
+└── README.zh-CN.md
 ```
 
 ## 依赖
 
-- [FastMCP](https://github.com/jlowin/fastmcp) — MCP 服务器框架
-- [pyserial](https://pythonhosted.org/pyserial/) — 串口通信
-- [wlkatapython](https://pypi.org/project/wlkatapython/) — Wlkata 官方 Python 驱动
+- [FastMCP](https://github.com/jlowin/fastmcp)
+- [pyserial](https://pythonhosted.org/pyserial/)
+- [wlkatapython](https://pypi.org/project/wlkatapython/) 1.0.0
 
 ## 安全提示
 
-- 发送运动指令前，确认工作空间内无障碍物
-- 异常情况下优先使用 `robot_stop_tool`
+- 发送运动指令前确认工作空间无障碍
+- 异常时优先使用 `robot_stop_tool`
+- `Alarm` 时先调用 `robot_homing_tool`
+- 一次会话中保持连接，结束时用 `robot_close_tool` 关闭
 - `robot_sendMsg_tool` 可发送任意 G 代码，请谨慎使用
-- 测试时建议先小幅度移动，确认方向与坐标正确
-
-
+- 测试时先小幅度移动
+- 速度取值 0–4000，一般用 4000；除非精细运动，尽量不要小于 1000
